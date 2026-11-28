@@ -5,10 +5,18 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[[bin]]
+name = "fake-engine"
+path = "src/bin/fake_engine.rs"
+
 [dependencies]
+libc.workspace = true
+serde_json.workspace = true
 vpnc-core = { path = "../vpnc-core" }
 
 [dev-dependencies]
 image.workspace = true
 qrcode.workspace = true
 tempfile.workspace = true
+tokio.workspace = true
+tracing.workspace = true
