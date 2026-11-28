@@ -1,0 +1,98 @@
+[
+  {
+    "id": "unsupported_http",
+    "link": "http://example.com:8080",
+    "expected_code": "LINK_UNSUPPORTED_SCHEME",
+    "expected_field": null
+  },
+  {
+    "id": "unsupported_wireguard",
+    "link": "wireguard://privkey@1.2.3.4:51820",
+    "expected_code": "LINK_UNSUPPORTED_SCHEME",
+    "expected_field": null
+  },
+  {
+    "id": "malformed_no_scheme",
+    "link": "not-a-valid-link",
+    "expected_code": "LINK_MALFORMED",
+    "expected_field": null
+  },
+  {
+    "id": "malformed_vless_no_at",
+    "link": "vless://550e8400-e29b-41d4-a716-446655440000",
+    "expected_code": "LINK_MALFORMED",
+    "expected_field": null
+  },
+  {
+    "id": "vless_bad_uuid",
+    "link": "vless://canary-bad-uuid@example.com:443",
+    "expected_code": "LINK_FIELD_INVALID",
+    "expected_field": "id"
+  },
+  {
+    "id": "vless_port_zero",
+    "link": "vless://550e8400-e29b-41d4-a716-446655440000@example.com:0",
+    "expected_code": "LINK_FIELD_INVALID",
+    "expected_field": "port"
+  },
+  {
+    "id": "vless_bad_transport",
+    "link": "vless://550e8400-e29b-41d4-a716-446655440000@example.com:443?type=kcp",
+    "expected_code": "LINK_FIELD_INVALID",
+    "expected_field": "type"
+  },
+  {
+    "id": "vless_bad_encryption",
+    "link": "vless://550e8400-e29b-41d4-a716-446655440000@example.com:443?encryption=aes",
+    "expected_code": "LINK_FIELD_INVALID",
+    "expected_field": "encryption"
+  },
+  {
+    "id": "vless_reality_bad_pbk",
+    "link": "vless://550e8400-e29b-41d4-a716-446655440000@example.com:443?security=reality&pbk=short&sni=example.com&sid=01",
+    "expected_code": "LINK_FIELD_INVALID",
+    "expected_field": "pbk"
+  },
+  {
+    "id": "vless_flow_with_ws",
+    "link": "vless://550e8400-e29b-41d4-a716-446655440000@example.com:443?security=tls&type=ws&flow=xtls-rprx-vision",
+    "expected_code": "LINK_FIELD_INVALID",
+    "expected_field": "flow"
+  },
+  {
+    "id": "vmess_bad_base64",
+    "link": "vmess://not-valid-base64!!!",
+    "expected_code": "LINK_MALFORMED",
+    "expected_field": null
+  },
+  {
+    "id": "vmess_nonzero_aid",
+    "link": "vmess://eyJ2IjoiMiIsImFkZCI6ImV4YW1wbGUuY29tIiwicG9ydCI6NDQzLCJpZCI6IjU1MGU4NDAwLWUyOWItNDFkNC1hNzE2LTQ0NjY1NTQ0MDAwMCIsImFpZCI6MX0=",
+    "expected_code": "LINK_FIELD_INVALID",
+    "expected_field": "aid"
+  },
+  {
+    "id": "vmess_bad_net",
+    "link": "vmess://eyJ2IjoiMiIsImFkZCI6ImV4YW1wbGUuY29tIiwicG9ydCI6NDQzLCJpZCI6IjU1MGU4NDAwLWUyOWItNDFkNC1hNzE2LTQ0NjY1NTQ0MDAwMCIsIm5ldCI6InF1aWMifQ==",
+    "expected_code": "LINK_FIELD_INVALID",
+    "expected_field": "net"
+  },
+  {
+    "id": "trojan_empty_password",
+    "link": "trojan://@example.com:443",
+    "expected_code": "LINK_FIELD_INVALID",
+    "expected_field": "password"
+  },
+  {
+    "id": "ss_with_plugin",
+    "link": "ss://YWVzLTEyOC1nY206cGFzcw@example.com:8388?plugin=v2ray-plugin",
+    "expected_code": "LINK_FIELD_INVALID",
+    "expected_field": "plugin"
+  },
+  {
+    "id": "ss_bad_method",
+    "link": "ss://cmM0LW1kNTpwYXNz@example.com:8388",
+    "expected_code": "LINK_FIELD_INVALID",
+    "expected_field": "method"
+  }
+]

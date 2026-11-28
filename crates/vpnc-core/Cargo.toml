@@ -1,0 +1,36 @@
+[package]
+name = "vpnc-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+testkit = []
+
+[dependencies]
+arboard.workspace = true
+base64.workspace = true
+fluent-bundle.workspace = true
+fluent-syntax.workspace = true
+image.workspace = true
+libc.workspace = true
+percent-encoding.workspace = true
+regex.workspace = true
+rqrr.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+unic-langid.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+qrcode.workspace = true
+tempfile.workspace = true

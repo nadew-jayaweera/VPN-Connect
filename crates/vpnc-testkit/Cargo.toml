@@ -1,0 +1,14 @@
+[package]
+name = "vpnc-testkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+vpnc-core = { path = "../vpnc-core" }
+
+[dev-dependencies]
+image.workspace = true
+qrcode.workspace = true
+tempfile.workspace = true

@@ -1,0 +1,43 @@
+# Cargo build artifacts
+/target/
+**/target/
+**/*.rs.bk
+*.pdb
+
+# Coverage and profiling artifacts
+*.profraw
+*.profdata
+*.gcda
+*.gcno
+lcov.info
+
+# Environment and temp files
+.env
+.env.*
+*.tmp
+*.bak
+*.orig
+
+# Editor / IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Local databases, logs, sockets, runtime state
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.pid
+*.sock
+
+# Debian packaging artifacts
+*.deb
+/debian/

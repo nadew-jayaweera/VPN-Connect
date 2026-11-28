@@ -1,0 +1,13 @@
+[package]
+name = "vpnc-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "vpnconnect-gui"
+path = "src/main.rs"
+
+[dependencies]
+vpnc-core = { path = "../vpnc-core" }
