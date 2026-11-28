@@ -1,0 +1,83 @@
+{
+  "dns": {
+    "final": "dns-remote",
+    "rules": [],
+    "servers": [
+      {
+        "detour": "proxy",
+        "server": "1.1.1.1",
+        "tag": "dns-remote",
+        "type": "udp"
+      },
+      {
+        "tag": "dns-direct",
+        "type": "local"
+      }
+    ]
+  },
+  "inbounds": [
+    {
+      "listen": "127.0.0.1",
+      "listen_port": 19080,
+      "tag": "probe",
+      "type": "mixed",
+      "users": [
+        {
+          "password": "probe_secret_password_99",
+          "username": "probe_user_1"
+        }
+      ]
+    },
+    {
+      "listen": "127.0.0.1",
+      "listen_port": 2080,
+      "tag": "user",
+      "type": "mixed"
+    }
+  ],
+  "log": {
+    "level": "warn"
+  },
+  "outbounds": [
+    {
+      "server": "198.51.100.10",
+      "server_port": 80,
+      "tag": "proxy",
+      "transport": {
+        "host": "hup.example.com",
+        "path": "/hup",
+        "type": "httpupgrade"
+      },
+      "type": "vless",
+      "uuid": "550e8400-e29b-41d4-a716-446655440004"
+    },
+    {
+      "tag": "direct",
+      "type": "direct"
+    }
+  ],
+  "route": {
+    "default_domain_resolver": "dns-direct",
+    "final": "proxy",
+    "rules": [
+      {
+        "inbound": [
+          "probe"
+        ],
+        "outbound": "proxy"
+      },
+      {
+        "ip_cidr": [
+          "127.0.0.0/8",
+          "10.0.0.0/8",
+          "172.16.0.0/12",
+          "192.168.0.0/16",
+          "169.254.0.0/16",
+          "::1/128",
+          "fc00::/7"
+        ],
+        "outbound": "direct"
+      }
+    ]
+  }
+}

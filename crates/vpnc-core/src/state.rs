@@ -44,3 +44,24 @@ impl fmt::Display for ConnectionState {
         f.write_str(self.as_str())
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ConnectionMode {
+    Tun,
+    Proxy,
+}
+
+impl ConnectionMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ConnectionMode::Tun => "tun",
+            ConnectionMode::Proxy => "proxy",
+        }
+    }
+}
+
+impl fmt::Display for ConnectionMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}

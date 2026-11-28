@@ -1,6 +1,7 @@
 pub mod audit;
 pub mod clipboard;
 pub mod clock;
+pub mod engine;
 pub mod env;
 pub mod error;
 pub mod export;
@@ -17,6 +18,6 @@ pub mod store;
 pub use clock::{Clock, IdGen, SystemClock, UuidGen};
 pub use i18n::{I18n, Language};
 pub use profile::{ImportSource, Profile, ProfileRepo, ProfileSpec, Protocol, Security, Transport};
-pub use state::ConnectionState;
+pub use state::{ConnectionMode, ConnectionState};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
