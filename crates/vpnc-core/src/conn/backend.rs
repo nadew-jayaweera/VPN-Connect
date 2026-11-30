@@ -48,21 +48,16 @@ pub trait Verifier: Send + Sync {
         username: &'a str,
         password: &'a str,
     ) -> BoxFuture<'a, Result<VerifyOutcome, AppError>>;
-}
 
-#[derive(Debug, Default)]
-pub struct TodoVerifier;
-
-impl Verifier for TodoVerifier {
-    fn verify<'a>(
+    fn probe_once<'a>(
         &'a self,
-        _probe_port: u16,
-        _username: &'a str,
-        _password: &'a str,
-    ) -> BoxFuture<'a, Result<VerifyOutcome, AppError>> {
-        Box::pin(async {
-            Err(AppError::new(ErrorCode::Internal)
-                .with_param("reason", "verification not implemented"))
+        probe_port: u16,
+        username: &'a str,
+        password: &'a str,
+    ) -> BoxFuture<'a, Result<(), AppError>> {
+        Box::pin(async move {
+            self.verify(probe_port, username, password).await?;
+            Ok(())
         })
     }
 }

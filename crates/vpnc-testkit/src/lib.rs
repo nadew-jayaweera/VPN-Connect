@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 use tokio::sync::watch;
 use vpnc_core::clipboard::{Clipboard, ClipboardImage};
 use vpnc_core::conn::backend::{BoxFuture, StartedTunnel, TunnelBackend, Verifier, VerifyOutcome};
@@ -283,5 +285,122 @@ impl Verifier for ScriptedVerifier {
             }
             Ok(VerifyOutcome::default())
         })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct MockHttpConfig {
+    pub status: u16,
+    pub delay: Duration,
+    pub drop_connection: bool,
+    pub body: Vec<u8>,
+    pub redirect_hops: usize,
+}
+
+impl Default for MockHttpConfig {
+    fn default() -> Self {
+        Self {
+            status: 204,
+            delay: Duration::ZERO,
+            drop_connection: false,
+            body: Vec::new(),
+            redirect_hops: 0,
+        }
+    }
+}
+
+pub struct MockHttpServer {
+    pub port: u16,
+    pub config: Arc<Mutex<MockHttpConfig>>,
+    pub requests: Arc<AtomicUsize>,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl MockHttpServer {
+    pub async fn start(initial: MockHttpConfig) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let config = Arc::new(Mutex::new(initial));
+        let requests = Arc::new(AtomicUsize::new(0));
+
+        let cfg_clone = Arc::clone(&config);
+        let req_clone = Arc::clone(&requests);
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let cfg = cfg_clone.lock().unwrap().clone();
+                let reqs = Arc::clone(&req_clone);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    reqs.fetch_add(1, Ordering::SeqCst);
+
+                    if !cfg.delay.is_zero() {
+                        tokio::time::sleep(cfg.delay).await;
+                    }
+                    if cfg.drop_connection {
+                        return;
+                    }
+
+                    let req_str = String::from_utf8_lossy(&buf[..n]);
+                    let path = req_str
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("/");
+
+                    if cfg.redirect_hops > 0 {
+                        let hop: usize = path
+                            .strip_prefix("/hop/")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0);
+                        if hop < cfg.redirect_hops {
+                            let next = hop + 1;
+                            let resp = format!(
+                                "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/hop/{next}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            );
+                            let _ = stream.write_all(resp.as_bytes()).await;
+                            return;
+                        }
+                    }
+
+                    let header = format!(
+                        "HTTP/1.1 {} OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        cfg.status,
+                        cfg.body.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes()).await;
+                    if !cfg.body.is_empty() {
+                        let _ = stream.write_all(&cfg.body).await;
+                    }
+                });
+            }
+        });
+
+        Self {
+            port,
+            config,
+            requests,
+            handle,
+        }
+    }
+
+    pub fn url(&self, path: &str) -> String {
+        format!("http://127.0.0.1:{}{}", self.port, path)
+    }
+
+    pub fn request_count(&self) -> usize {
+        self.requests.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for MockHttpServer {
+    fn drop(&mut self) {
+        self.handle.abort();
     }
 }

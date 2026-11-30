@@ -19,6 +19,7 @@ use crate::store::Store;
 
 pub const REPLAY_WINDOW: Duration = Duration::from_secs(60);
 pub const DEFAULT_STOP_TIMEOUT: Duration = Duration::from_secs(10);
+pub const DEFAULT_WATCHDOG_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectionStatus {
@@ -37,6 +38,7 @@ pub struct ConnectionStatus {
 pub struct ManagerOptions {
     pub stop_timeout: Duration,
     pub replay_window: Duration,
+    pub watchdog_interval: Duration,
 }
 
 impl Default for ManagerOptions {
@@ -44,6 +46,7 @@ impl Default for ManagerOptions {
         Self {
             stop_timeout: DEFAULT_STOP_TIMEOUT,
             replay_window: REPLAY_WINDOW,
+            watchdog_interval: DEFAULT_WATCHDOG_INTERVAL,
         }
     }
 }
@@ -110,6 +113,8 @@ impl ConnectionManager {
             rx,
             replay: HashMap::new(),
             exit_rx: None,
+            active_probe: None,
+            watchdog_failures: 0,
         };
         tokio::spawn(actor.run());
 
@@ -246,12 +251,17 @@ struct Actor {
     rx: mpsc::Receiver<Command>,
     replay: HashMap<String, (Instant, CachedOutcome)>,
     exit_rx: Option<watch::Receiver<Option<Option<i32>>>>,
+    active_probe: Option<(u16, String, String)>,
+    watchdog_failures: u32,
 }
 
 impl Actor {
     async fn run(mut self) {
         loop {
             if let Some(mut exit_rx) = self.exit_rx.clone() {
+                let watchdog_enabled =
+                    self.status.state == ConnectionState::Connected && self.active_probe.is_some();
+                let wd_interval = self.opts.watchdog_interval;
                 tokio::select! {
                     cmd = self.rx.recv() => {
                         let Some(cmd) = cmd else { break };
@@ -264,6 +274,11 @@ impl Actor {
                             self.handle_engine_crash().await;
                         } else if changed.is_err() {
                             self.exit_rx = None;
+                        }
+                    }
+                    _ = tokio::time::sleep(wd_interval), if watchdog_enabled => {
+                        if self.run_watchdog_tick().await {
+                            break;
                         }
                     }
                 }
@@ -500,6 +515,12 @@ impl Actor {
 
         self.status.exit_ip = verify_outcome.exit_ip.clone();
         self.status.exit_ip_unchanged = verify_outcome.exit_ip_unchanged;
+        self.active_probe = Some((
+            started.probe_port,
+            started.probe_username,
+            started.probe_password,
+        ));
+        self.watchdog_failures = 0;
         self.transition(ConnectionState::Connected, Trigger::VerifyOk)?;
 
         let _ = SessionRepo::new(&self.store, self.clock.as_ref(), self.id_gen.as_ref())
@@ -530,6 +551,8 @@ impl Actor {
             .unwrap_or(true);
 
         self.exit_rx = None;
+        self.active_probe = None;
+        self.watchdog_failures = 0;
         self.transition(ConnectionState::Switching, Trigger::UserSwitch)?;
 
         self.audit_append(
@@ -564,8 +587,14 @@ impl Actor {
         let new_session = SessionRepo::new(&self.store, self.clock.as_ref(), self.id_gen.as_ref())
             .open(new_profile_id, self.backend.mode(), Some(&new_hash))?;
         match self.start_and_verify_during_switch(new_profile.spec).await {
-            Ok((outcome, exit_rx)) => {
-                self.exit_rx = Some(exit_rx);
+            Ok((outcome, started)) => {
+                self.exit_rx = Some(started.exit_rx);
+                self.active_probe = Some((
+                    started.probe_port,
+                    started.probe_username,
+                    started.probe_password,
+                ));
+                self.watchdog_failures = 0;
                 self.status.profile_id = Some(new_profile_id.to_string());
                 self.status.session_id = Some(new_session.id.clone());
                 self.status.last_error = None;
@@ -606,8 +635,14 @@ impl Actor {
                         SessionRepo::new(&self.store, self.clock.as_ref(), self.id_gen.as_ref())
                             .open(old_id, self.backend.mode(), Some(&rb_hash))?;
                     match self.start_and_verify_during_switch(old_profile.spec).await {
-                        Ok((outcome, exit_rx)) => {
-                            self.exit_rx = Some(exit_rx);
+                        Ok((outcome, started)) => {
+                            self.exit_rx = Some(started.exit_rx);
+                            self.active_probe = Some((
+                                started.probe_port,
+                                started.probe_username,
+                                started.probe_password,
+                            ));
+                            self.watchdog_failures = 0;
                             self.status.profile_id = Some(old_id.clone());
                             self.status.session_id = Some(rb_session.id.clone());
                             self.status.last_error = Some(ErrorCode::SwitchFailedRolledBack);
@@ -682,7 +717,7 @@ impl Actor {
     ) -> Result<
         (
             crate::conn::backend::VerifyOutcome,
-            watch::Receiver<Option<Option<i32>>>,
+            crate::conn::backend::StartedTunnel,
         ),
         (EndReason, AppError),
     > {
@@ -728,7 +763,7 @@ impl Actor {
             }
         };
 
-        Ok((outcome, started.exit_rx))
+        Ok((outcome, started))
     }
 
     fn reject_busy_during_switch(&mut self, cmd: Command) {
@@ -912,6 +947,8 @@ impl Actor {
         let profile_id = self.status.profile_id.clone();
         let session_id = self.status.session_id.clone();
         self.exit_rx = None;
+        self.active_probe = None;
+        self.watchdog_failures = 0;
         self.transition(ConnectionState::Disconnecting, Trigger::UserDisconnect)?;
 
         self.audit_append(
@@ -1013,6 +1050,8 @@ impl Actor {
 
     async fn handle_engine_crash(&mut self) {
         self.exit_rx = None;
+        self.active_probe = None;
+        self.watchdog_failures = 0;
         if self.status.state != ConnectionState::Connected {
             return;
         }
@@ -1033,6 +1072,83 @@ impl Actor {
         }
         self.audit_append(
             AuditEvent::EngineCrashed,
+            profile_id.as_deref(),
+            session_id.as_deref(),
+            AuditOutcome::Error,
+            Some(err_code.as_str()),
+        );
+    }
+
+    async fn run_watchdog_tick(&mut self) -> bool {
+        let Some((port, user, pass)) = self.active_probe.clone() else {
+            return false;
+        };
+        let mut exit_rx = match self.exit_rx.clone() {
+            Some(rx) => rx,
+            None => return false,
+        };
+        let verifier = Arc::clone(&self.verifier);
+        let fut = verifier.probe_once(port, &user, &pass);
+        tokio::pin!(fut);
+
+        loop {
+            tokio::select! {
+                res = &mut fut => {
+                    match res {
+                        Ok(()) => {
+                            self.watchdog_failures = 0;
+                        }
+                        Err(_) => {
+                            self.watchdog_failures += 1;
+                            if self.watchdog_failures >= 3 {
+                                self.handle_watchdog_failed().await;
+                            }
+                        }
+                    }
+                    return false;
+                }
+                changed = exit_rx.changed() => {
+                    if changed.is_ok() && exit_rx.borrow().is_some() {
+                        self.handle_engine_crash().await;
+                        return false;
+                    }
+                }
+                cmd = self.rx.recv() => {
+                    let Some(cmd) = cmd else { return true };
+                    if self.handle_command(cmd).await {
+                        return true;
+                    }
+                    if self.status.state != ConnectionState::Connected {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn handle_watchdog_failed(&mut self) {
+        self.exit_rx = None;
+        self.active_probe = None;
+        self.watchdog_failures = 0;
+        if self.status.state != ConnectionState::Connected {
+            return;
+        }
+        let profile_id = self.status.profile_id.clone();
+        let session_id = self.status.session_id.clone();
+
+        let err_code = match self.stop_and_verify().await {
+            Ok(()) => ErrorCode::ConnectVerifyFailed,
+            Err(e) => e.code,
+        };
+
+        self.status.last_error = Some(err_code);
+        let _ = self.transition(ConnectionState::Failed, Trigger::EngineCrashOrWatchdog);
+
+        if let Some(ref sid) = session_id {
+            self.close_session(sid, EndReason::VerifyFailed, Some(err_code.as_str()));
+        }
+        self.audit_append(
+            AuditEvent::ConnectFailed,
             profile_id.as_deref(),
             session_id.as_deref(),
             AuditOutcome::Error,

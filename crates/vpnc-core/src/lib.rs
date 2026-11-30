@@ -10,6 +10,7 @@ pub mod i18n;
 pub mod import;
 pub mod link;
 pub mod paths;
+pub mod probe;
 pub mod profile;
 pub mod redact;
 pub mod session;

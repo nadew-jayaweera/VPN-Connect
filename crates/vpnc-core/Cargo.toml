@@ -17,6 +17,7 @@ image.workspace = true
 libc.workspace = true
 percent-encoding.workspace = true
 regex.workspace = true
+reqwest.workspace = true
 rqrr.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
