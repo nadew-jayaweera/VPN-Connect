@@ -2285,8 +2285,10 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
+ "bytes",
  "fluent-bundle",
  "fluent-syntax",
+ "http-body",
  "image",
  "libc",
  "percent-encoding",

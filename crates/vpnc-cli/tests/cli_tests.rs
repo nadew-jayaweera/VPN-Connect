@@ -121,4 +121,12 @@ fn cli_end_to_end_json_and_i18n() {
         fr_text.contains("Aucun profil enregistré"),
         "got: {fr_text}"
     );
+
+    // 9. Speed without --yes on non-TTY exits with code 2
+    Command::cargo_bin("vpnconnect")
+        .unwrap()
+        .env("VPNC_HOME", vpnc_home)
+        .args(["speed"])
+        .assert()
+        .code(2);
 }

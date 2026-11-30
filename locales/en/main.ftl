@@ -56,3 +56,7 @@ cli-profile_deleted = Profile { $id } deleted.
 cli-masked_secret = [masked]
 cli-ping_result = Ping median { $median } ms (min { $min } ms, max { $max } ms, loss { $loss }%).
 cli-ping_failed = Ping failed (loss { $loss }%).
+cli-speed_consent_prompt = Speed test may transfer up to { $cap_mib } MiB of data. Continue? [y/N]: 
+cli-speed_consent_required = Speed test may transfer up to { $cap_mib } MiB of data; pass --yes in non-interactive mode.
+cli-speed_result = Download: { $download } Mbps, Upload: { $upload } Mbps ({ $bytes } bytes).
+cli-speed_failed = Speed test failed (code: { $code }).

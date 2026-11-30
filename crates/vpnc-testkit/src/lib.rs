@@ -296,6 +296,7 @@ pub struct MockHttpConfig {
     pub drop_on_requests: Vec<usize>,
     pub body: Vec<u8>,
     pub redirect_hops: usize,
+    pub throttle_mbps: Option<f64>,
 }
 
 impl Default for MockHttpConfig {
@@ -307,6 +308,7 @@ impl Default for MockHttpConfig {
             drop_on_requests: Vec::new(),
             body: Vec::new(),
             redirect_hops: 0,
+            throttle_mbps: None,
         }
     }
 }
@@ -315,7 +317,37 @@ pub struct MockHttpServer {
     pub port: u16,
     pub config: Arc<Mutex<MockHttpConfig>>,
     pub requests: Arc<AtomicUsize>,
+    pub open_connections: Arc<AtomicUsize>,
     handle: tokio::task::JoinHandle<()>,
+}
+
+struct ConnGuard(Arc<AtomicUsize>);
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+async fn pace_bytes(
+    pacer: &tokio::sync::Mutex<tokio::time::Instant>,
+    bytes: usize,
+    mbps: Option<f64>,
+) {
+    let Some(mbps) = mbps else { return };
+    if mbps <= 0.0 || bytes == 0 {
+        return;
+    }
+    let dur = Duration::from_secs_f64((bytes as f64 * 8.0) / (mbps * 1_000_000.0));
+    let target = {
+        let mut next = pacer.lock().await;
+        let now = tokio::time::Instant::now();
+        if *next < now {
+            *next = now;
+        }
+        *next += dur;
+        *next
+    };
+    tokio::time::sleep_until(target).await;
 }
 
 impl MockHttpServer {
@@ -324,9 +356,12 @@ impl MockHttpServer {
         let port = listener.local_addr().unwrap().port();
         let config = Arc::new(Mutex::new(initial));
         let requests = Arc::new(AtomicUsize::new(0));
+        let open_connections = Arc::new(AtomicUsize::new(0));
+        let pacer = Arc::new(tokio::sync::Mutex::new(tokio::time::Instant::now()));
 
         let cfg_clone = Arc::clone(&config);
         let req_clone = Arc::clone(&requests);
+        let open_clone = Arc::clone(&open_connections);
         let handle = tokio::spawn(async move {
             loop {
                 let Ok((mut stream, _)) = listener.accept().await else {
@@ -334,7 +369,11 @@ impl MockHttpServer {
                 };
                 let cfg = cfg_clone.lock().unwrap().clone();
                 let reqs = Arc::clone(&req_clone);
+                let open = Arc::clone(&open_clone);
+                let pacer = Arc::clone(&pacer);
+                open.fetch_add(1, Ordering::SeqCst);
                 tokio::spawn(async move {
+                    let _conn_guard = ConnGuard(open);
                     let mut buf = [0u8; 4096];
                     let n = stream.read(&mut buf).await.unwrap_or(0);
                     if n == 0 {
@@ -350,11 +389,10 @@ impl MockHttpServer {
                     }
 
                     let req_str = String::from_utf8_lossy(&buf[..n]);
-                    let path = req_str
-                        .lines()
-                        .next()
-                        .and_then(|l| l.split_whitespace().nth(1))
-                        .unwrap_or("/");
+                    let first_line = req_str.lines().next().unwrap_or("");
+                    let mut parts = first_line.split_whitespace();
+                    let method = parts.next().unwrap_or("GET");
+                    let path = parts.next().unwrap_or("/");
 
                     if cfg.redirect_hops > 0 {
                         let hop: usize = path
@@ -369,6 +407,56 @@ impl MockHttpServer {
                             let _ = stream.write_all(resp.as_bytes()).await;
                             return;
                         }
+                    }
+
+                    if path.starts_with("/down") && cfg.status < 400 {
+                        let total_len: usize = path
+                            .split("bytes=")
+                            .nth(1)
+                            .and_then(|s| s.split('&').next())
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(100_000_000);
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {total_len}\r\nConnection: close\r\n\r\n"
+                        );
+                        if stream.write_all(header.as_bytes()).await.is_err() {
+                            return;
+                        }
+                        let chunk = vec![0x55u8; 32 * 1024];
+                        let mut sent = 0usize;
+                        while sent < total_len {
+                            let to_send = (total_len - sent).min(chunk.len());
+                            pace_bytes(&pacer, to_send, cfg.throttle_mbps).await;
+                            if stream.write_all(&chunk[..to_send]).await.is_err() {
+                                return;
+                            }
+                            sent += to_send;
+                        }
+                        return;
+                    }
+
+                    if path.starts_with("/up") && method == "POST" {
+                        if cfg.status >= 400 {
+                            let resp = format!(
+                                "HTTP/1.1 {} Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                cfg.status
+                            );
+                            let _ = stream.write_all(resp.as_bytes()).await;
+                            return;
+                        }
+                        let mut read_buf = vec![0u8; 32 * 1024];
+                        loop {
+                            match stream.read(&mut read_buf).await {
+                                Ok(0) | Err(_) => break,
+                                Ok(m) => {
+                                    pace_bytes(&pacer, m, cfg.throttle_mbps).await;
+                                }
+                            }
+                        }
+                        let _ = stream
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                            .await;
+                        return;
                     }
 
                     let header = format!(
@@ -388,6 +476,7 @@ impl MockHttpServer {
             port,
             config,
             requests,
+            open_connections,
             handle,
         }
     }
@@ -398,6 +487,10 @@ impl MockHttpServer {
 
     pub fn request_count(&self) -> usize {
         self.requests.load(Ordering::SeqCst)
+    }
+
+    pub fn open_connections(&self) -> usize {
+        self.open_connections.load(Ordering::SeqCst)
     }
 }
 

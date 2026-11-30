@@ -56,3 +56,7 @@ cli-profile_deleted = Profil { $id } supprimé.
 cli-masked_secret = [masqué]
 cli-ping_result = Latence médiane { $median } ms (min { $min } ms, max { $max } ms, perte { $loss } %).
 cli-ping_failed = Échec du test de latence (perte { $loss } %).
+cli-speed_consent_prompt = Le test de débit peut transférer jusqu’à { $cap_mib } Mio de données. Continuer ? [o/N] : 
+cli-speed_consent_required = Le test de débit peut transférer jusqu’à { $cap_mib } Mio de données ; passez --yes en mode non interactif.
+cli-speed_result = Réception : { $download } Mbit/s, Envoi : { $upload } Mbit/s ({ $bytes } octets).
+cli-speed_failed = Échec du test de débit (code : { $code }).

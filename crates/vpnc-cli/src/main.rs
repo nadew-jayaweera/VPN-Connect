@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -69,6 +70,12 @@ enum Commands {
         id: String,
     },
     Ping {
+        #[arg(long)]
+        tunnel: bool,
+    },
+    Speed {
+        #[arg(long)]
+        yes: bool,
         #[arg(long)]
         tunnel: bool,
     },
@@ -160,6 +167,7 @@ struct CliError {
     err: AppError,
     i18n: Option<I18n>,
     as_json: bool,
+    exit_code: u8,
 }
 
 fn main() -> ExitCode {
@@ -170,6 +178,10 @@ fn main() -> ExitCode {
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(cli_err) => {
+            if cli_err.exit_code == 2 {
+                // Message already printed for consent/usage error.
+                return ExitCode::from(2);
+            }
             let active = cli_err.i18n.as_ref().unwrap_or(&fallback_i18n);
             let msg = cli_err.err.localized(active);
             if cli_err.as_json {
@@ -181,7 +193,7 @@ fn main() -> ExitCode {
             } else {
                 eprintln!("{msg}");
             }
-            ExitCode::FAILURE
+            ExitCode::from(cli_err.exit_code)
         }
     }
 }
@@ -193,6 +205,7 @@ fn run(cli: Cli) -> Result<(), Box<CliError>> {
             err,
             i18n: None,
             as_json,
+            exit_code: 1,
         })
     })?;
     let store = Arc::new(Store::open_in_paths(&paths).map_err(|err| {
@@ -200,6 +213,7 @@ fn run(cli: Cli) -> Result<(), Box<CliError>> {
             err,
             i18n: None,
             as_json,
+            exit_code: 1,
         })
     })?);
     let clock = Arc::new(SystemClock);
@@ -214,12 +228,43 @@ fn run(cli: Cli) -> Result<(), Box<CliError>> {
                     err,
                     i18n: None,
                     as_json,
+                    exit_code: 1,
                 })
             })?;
             Language::from_code(&code).unwrap_or(Language::En)
         }
     };
     let i18n = I18n::new(lang);
+
+    if let Commands::Speed { yes: false, .. } = &cli.command {
+        let cap_mib = settings
+            .get("speed_data_cap_mib")
+            .unwrap_or_else(|_| "200".to_string());
+        let mut params = BTreeMap::new();
+        params.insert("cap_mib".into(), cap_mib);
+        if !io::stdin().is_terminal() {
+            eprintln!("{}", i18n.t("cli.speed_consent_required", Some(&params)));
+            return Err(Box::new(CliError {
+                err: AppError::new(ErrorCode::ValidationFailed),
+                i18n: Some(i18n),
+                as_json,
+                exit_code: 2,
+            }));
+        }
+        eprint!("{}", i18n.t("cli.speed_consent_prompt", Some(&params)));
+        let _ = io::stderr().flush();
+        let mut line = String::new();
+        let _ = io::stdin().read_line(&mut line);
+        let ans = line.trim().to_ascii_lowercase();
+        if !matches!(ans.as_str(), "y" | "yes" | "o" | "oui") {
+            return Err(Box::new(CliError {
+                err: AppError::new(ErrorCode::ValidationFailed),
+                i18n: Some(i18n),
+                as_json,
+                exit_code: 2,
+            }));
+        }
+    }
 
     let repo = ProfileRepo::new(&store, clock.as_ref(), id_gen.as_ref());
     let audit = AuditRepo::new(&store, clock.as_ref());
@@ -239,6 +284,7 @@ fn run(cli: Cli) -> Result<(), Box<CliError>> {
             err,
             i18n: Some(i18n),
             as_json,
+            exit_code: 1,
         })
     })
 }
@@ -383,6 +429,36 @@ fn execute(
                     format!("{:.0}", res.ping_loss_percent.unwrap_or(100.0)),
                 );
                 println!("{}", i18n.t("cli.ping_failed", Some(&params)));
+            }
+        }
+        Commands::Speed { tunnel, .. } => {
+            let runner = TestRunner::new(Arc::clone(store), clock, id_gen, None);
+            let rt = tokio::runtime::Runtime::new()?;
+            let res = rt.block_on(runner.run_speed(tunnel))?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else if res.ok {
+                let mut params = BTreeMap::new();
+                params.insert(
+                    "download".into(),
+                    format!("{:.2}", res.download_mbps.unwrap_or(0.0)),
+                );
+                params.insert(
+                    "upload".into(),
+                    format!("{:.2}", res.upload_mbps.unwrap_or(0.0)),
+                );
+                params.insert(
+                    "bytes".into(),
+                    res.bytes_transferred.unwrap_or(0).to_string(),
+                );
+                println!("{}", i18n.t("cli.speed_result", Some(&params)));
+            } else {
+                let mut params = BTreeMap::new();
+                params.insert(
+                    "code".into(),
+                    res.error_code.unwrap_or_else(|| "SPEED_TEST_FAILED".into()),
+                );
+                println!("{}", i18n.t("cli.speed_failed", Some(&params)));
             }
         }
     }

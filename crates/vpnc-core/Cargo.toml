@@ -11,8 +11,10 @@ testkit = []
 [dependencies]
 arboard.workspace = true
 base64.workspace = true
+bytes.workspace = true
 fluent-bundle.workspace = true
 fluent-syntax.workspace = true
+http-body.workspace = true
 image.workspace = true
 libc.workspace = true
 percent-encoding.workspace = true
