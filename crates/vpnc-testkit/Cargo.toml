@@ -12,6 +12,7 @@ path = "src/bin/fake_engine.rs"
 [dependencies]
 libc.workspace = true
 serde_json.workspace = true
+tokio.workspace = true
 vpnc-core = { path = "../vpnc-core" }
 
 [dev-dependencies]

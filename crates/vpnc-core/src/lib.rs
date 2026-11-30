@@ -1,6 +1,7 @@
 pub mod audit;
 pub mod clipboard;
 pub mod clock;
+pub mod conn;
 pub mod engine;
 pub mod env;
 pub mod error;
@@ -11,6 +12,7 @@ pub mod link;
 pub mod paths;
 pub mod profile;
 pub mod redact;
+pub mod session;
 pub mod settings;
 pub mod state;
 pub mod store;

@@ -79,6 +79,10 @@ impl EngineProcess {
         self.pid
     }
 
+    pub fn exit_receiver(&self) -> watch::Receiver<Option<Option<i32>>> {
+        self.exit_rx.clone()
+    }
+
     pub async fn wait_exit(&self) -> Option<i32> {
         let mut rx = self.exit_rx.clone();
         loop {

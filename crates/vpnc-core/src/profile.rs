@@ -726,7 +726,6 @@ impl<'a> ProfileRepo<'a> {
     }
 
     pub fn delete(&self, id: &str) -> Result<(), AppError> {
-        // TODO(Prompt 9): refuse deleting the active profile with ErrorCode::Busy.
         let now = self.clock.now_ms();
         self.store.write_tx(|tx| {
             let affected = tx.execute(
@@ -781,6 +780,27 @@ impl<'a> ProfileRepo<'a> {
             }
             Ok(())
         })
+    }
+}
+
+pub struct ProfileService;
+
+impl ProfileService {
+    pub fn delete(
+        repo: &ProfileRepo<'_>,
+        id: &str,
+        manager: &crate::conn::manager::ConnectionManager,
+    ) -> Result<(), AppError> {
+        let st = manager.status();
+        if st.profile_id.as_deref() == Some(id)
+            && !matches!(
+                st.state,
+                crate::state::ConnectionState::Disconnected | crate::state::ConnectionState::Failed
+            )
+        {
+            return Err(AppError::new(ErrorCode::Busy));
+        }
+        repo.delete(id)
     }
 }
 
