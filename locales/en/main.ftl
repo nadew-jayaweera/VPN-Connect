@@ -54,3 +54,5 @@ cli-no_profiles = No profiles saved.
 cli-profile_updated = Profile { $id } updated.
 cli-profile_deleted = Profile { $id } deleted.
 cli-masked_secret = [masked]
+cli-ping_result = Ping median { $median } ms (min { $min } ms, max { $max } ms, loss { $loss }%).
+cli-ping_failed = Ping failed (loss { $loss }%).

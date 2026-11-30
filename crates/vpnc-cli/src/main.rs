@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
@@ -12,6 +13,7 @@ use vpnc_core::error::{AppError, ErrorCode};
 use vpnc_core::export::copy_as_link;
 use vpnc_core::i18n::{I18n, Language};
 use vpnc_core::import::{import_clipboard, import_qr_bytes, import_text};
+use vpnc_core::nettest::TestRunner;
 use vpnc_core::paths::AppPaths;
 use vpnc_core::profile::{ImportSource, Profile, ProfileRepo, ProfileSpec, Security, Transport};
 use vpnc_core::settings::SettingsRepo;
@@ -65,6 +67,10 @@ enum Commands {
     },
     Link {
         id: String,
+    },
+    Ping {
+        #[arg(long)]
+        tunnel: bool,
     },
 }
 
@@ -189,17 +195,17 @@ fn run(cli: Cli) -> Result<(), Box<CliError>> {
             as_json,
         })
     })?;
-    let store = Store::open_in_paths(&paths).map_err(|err| {
+    let store = Arc::new(Store::open_in_paths(&paths).map_err(|err| {
         Box::new(CliError {
             err,
             i18n: None,
             as_json,
         })
-    })?;
-    let clock = SystemClock;
-    let id_gen = UuidGen;
+    })?);
+    let clock = Arc::new(SystemClock);
+    let id_gen = Arc::new(UuidGen);
 
-    let settings = SettingsRepo::new(&store, &clock);
+    let settings = SettingsRepo::new(&store, clock.as_ref());
     let lang = match cli.lang {
         Some(l) => Language::from(l),
         None => {
@@ -215,10 +221,20 @@ fn run(cli: Cli) -> Result<(), Box<CliError>> {
     };
     let i18n = I18n::new(lang);
 
-    let repo = ProfileRepo::new(&store, &clock, &id_gen);
-    let audit = AuditRepo::new(&store, &clock);
+    let repo = ProfileRepo::new(&store, clock.as_ref(), id_gen.as_ref());
+    let audit = AuditRepo::new(&store, clock.as_ref());
 
-    execute(cli.command, &repo, &audit, &i18n, as_json).map_err(|err| {
+    execute(
+        cli.command,
+        &store,
+        &repo,
+        &audit,
+        Arc::clone(&clock),
+        Arc::clone(&id_gen),
+        &i18n,
+        as_json,
+    )
+    .map_err(|err| {
         Box::new(CliError {
             err,
             i18n: Some(i18n),
@@ -227,10 +243,14 @@ fn run(cli: Cli) -> Result<(), Box<CliError>> {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute(
     cmd: Commands,
+    store: &Arc<Store>,
     repo: &ProfileRepo<'_>,
     audit: &AuditRepo<'_>,
+    clock: Arc<SystemClock>,
+    id_gen: Arc<UuidGen>,
     i18n: &I18n,
     as_json: bool,
 ) -> Result<(), AppError> {
@@ -329,6 +349,40 @@ fn execute(
                 println!("{}", serde_json::json!({ "id": id, "link": url }));
             } else {
                 println!("{url}");
+            }
+        }
+        Commands::Ping { tunnel } => {
+            let runner = TestRunner::new(Arc::clone(store), clock, id_gen, None);
+            let rt = tokio::runtime::Runtime::new()?;
+            let res = rt.block_on(runner.run_ping(tunnel))?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else if res.ok {
+                let mut params = BTreeMap::new();
+                params.insert(
+                    "median".into(),
+                    format!("{:.1}", res.ping_median_ms.unwrap_or(0.0)),
+                );
+                params.insert(
+                    "min".into(),
+                    format!("{:.1}", res.ping_min_ms.unwrap_or(0.0)),
+                );
+                params.insert(
+                    "max".into(),
+                    format!("{:.1}", res.ping_max_ms.unwrap_or(0.0)),
+                );
+                params.insert(
+                    "loss".into(),
+                    format!("{:.0}", res.ping_loss_percent.unwrap_or(0.0)),
+                );
+                println!("{}", i18n.t("cli.ping_result", Some(&params)));
+            } else {
+                let mut params = BTreeMap::new();
+                params.insert(
+                    "loss".into(),
+                    format!("{:.0}", res.ping_loss_percent.unwrap_or(100.0)),
+                );
+                println!("{}", i18n.t("cli.ping_failed", Some(&params)));
             }
         }
     }

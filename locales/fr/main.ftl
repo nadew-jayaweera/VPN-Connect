@@ -54,3 +54,5 @@ cli-no_profiles = Aucun profil enregistré.
 cli-profile_updated = Profil { $id } mis à jour.
 cli-profile_deleted = Profil { $id } supprimé.
 cli-masked_secret = [masqué]
+cli-ping_result = Latence médiane { $median } ms (min { $min } ms, max { $max } ms, perte { $loss } %).
+cli-ping_failed = Échec du test de latence (perte { $loss } %).

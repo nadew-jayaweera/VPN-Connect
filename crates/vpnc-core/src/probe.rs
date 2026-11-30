@@ -85,6 +85,21 @@ impl ProbeClient {
 
         Ok(ProbeResponse { status, body })
     }
+
+    pub async fn head_timed(&self, url: &str, timeout: Duration) -> Result<f64, AppError> {
+        validate_probe_url(url)?;
+        let start = std::time::Instant::now();
+        let resp = self
+            .client
+            .head(url)
+            .timeout(timeout)
+            .send()
+            .await
+            .map_err(|e| AppError::new(ErrorCode::PingFailed).with_source(e))?;
+        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let _ = resp.status();
+        Ok(elapsed_ms)
+    }
 }
 
 fn redirect_policy() -> Policy {

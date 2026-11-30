@@ -9,6 +9,7 @@ pub mod export;
 pub mod i18n;
 pub mod import;
 pub mod link;
+pub mod nettest;
 pub mod paths;
 pub mod probe;
 pub mod profile;
@@ -17,6 +18,7 @@ pub mod session;
 pub mod settings;
 pub mod state;
 pub mod store;
+pub mod test_result;
 
 pub use clock::{Clock, IdGen, SystemClock, UuidGen};
 pub use i18n::{I18n, Language};

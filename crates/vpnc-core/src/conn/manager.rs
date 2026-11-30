@@ -76,6 +76,7 @@ enum Command {
 pub struct ConnectionManager {
     tx: mpsc::Sender<Command>,
     status_rx: watch::Receiver<ConnectionStatus>,
+    probe_rx: watch::Receiver<Option<(u16, String, String)>>,
 }
 
 impl ConnectionManager {
@@ -99,6 +100,7 @@ impl ConnectionManager {
             exit_ip_unchanged: false,
         };
         let (status_tx, status_rx) = watch::channel(initial.clone());
+        let (probe_tx, probe_rx) = watch::channel(None);
         let (tx, rx) = mpsc::channel(32);
 
         let actor = Actor {
@@ -110,6 +112,7 @@ impl ConnectionManager {
             opts,
             status: initial,
             status_tx,
+            probe_tx,
             rx,
             replay: HashMap::new(),
             exit_rx: None,
@@ -118,7 +121,11 @@ impl ConnectionManager {
         };
         tokio::spawn(actor.run());
 
-        Self { tx, status_rx }
+        Self {
+            tx,
+            status_rx,
+            probe_rx,
+        }
     }
 
     pub async fn connect(
@@ -174,6 +181,10 @@ impl ConnectionManager {
 
     pub fn subscribe(&self) -> watch::Receiver<ConnectionStatus> {
         self.status_rx.clone()
+    }
+
+    pub fn probe_credentials(&self) -> Option<(u16, String, String)> {
+        self.probe_rx.borrow().clone()
     }
 
     pub async fn notify_profile_updated(&self, profile_id: impl Into<String>) {
@@ -248,6 +259,7 @@ struct Actor {
     opts: ManagerOptions,
     status: ConnectionStatus,
     status_tx: watch::Sender<ConnectionStatus>,
+    probe_tx: watch::Sender<Option<(u16, String, String)>>,
     rx: mpsc::Receiver<Command>,
     replay: HashMap<String, (Instant, CachedOutcome)>,
     exit_rx: Option<watch::Receiver<Option<Option<i32>>>>,
@@ -391,6 +403,7 @@ impl Actor {
     }
 
     fn publish_status(&self) {
+        let _ = self.probe_tx.send(self.active_probe.clone());
         let _ = self.status_tx.send(self.status.clone());
     }
 

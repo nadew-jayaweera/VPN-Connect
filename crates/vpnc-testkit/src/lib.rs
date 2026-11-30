@@ -293,6 +293,7 @@ pub struct MockHttpConfig {
     pub status: u16,
     pub delay: Duration,
     pub drop_connection: bool,
+    pub drop_on_requests: Vec<usize>,
     pub body: Vec<u8>,
     pub redirect_hops: usize,
 }
@@ -303,6 +304,7 @@ impl Default for MockHttpConfig {
             status: 204,
             delay: Duration::ZERO,
             drop_connection: false,
+            drop_on_requests: Vec::new(),
             body: Vec::new(),
             redirect_hops: 0,
         }
@@ -338,12 +340,12 @@ impl MockHttpServer {
                     if n == 0 {
                         return;
                     }
-                    reqs.fetch_add(1, Ordering::SeqCst);
+                    let req_num = reqs.fetch_add(1, Ordering::SeqCst) + 1;
 
                     if !cfg.delay.is_zero() {
                         tokio::time::sleep(cfg.delay).await;
                     }
-                    if cfg.drop_connection {
+                    if cfg.drop_connection || cfg.drop_on_requests.contains(&req_num) {
                         return;
                     }
 
