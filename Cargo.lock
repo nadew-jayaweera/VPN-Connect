@@ -2322,6 +2322,13 @@ dependencies = [
 name = "vpnc-helper"
 version = "0.1.0"
 dependencies = [
+ "clap",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
  "vpnc-core",
 ]
 

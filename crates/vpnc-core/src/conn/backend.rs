@@ -102,6 +102,7 @@ impl TunnelBackend for LocalProxyBackend {
                 path_env: std::env::var_os("PATH"),
                 data_dir: self.data_dir.clone(),
                 system_engine_path: self.engine_path.clone(),
+                helper_socket_path: None,
             };
             validate_with(Role::Client, &ctx)?;
             Ok(())

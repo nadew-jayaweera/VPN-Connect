@@ -6,6 +6,7 @@ pub mod engine;
 pub mod env;
 pub mod error;
 pub mod export;
+pub mod helper_proto;
 pub mod i18n;
 pub mod import;
 pub mod link;
