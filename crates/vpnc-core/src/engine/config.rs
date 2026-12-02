@@ -390,8 +390,15 @@ fn build_route() -> Value {
 }
 
 pub fn write_config(dir: &Path, config: &EngineConfig) -> Result<PathBuf, AppError> {
-    ensure_dir_0700(dir)?;
     let path = dir.join(CONFIG_FILE_NAME);
+    write_config_to_path(&path, config)?;
+    Ok(path)
+}
+
+pub fn write_config_to_path(path: &Path, config: &EngineConfig) -> Result<(), AppError> {
+    if let Some(dir) = path.parent() {
+        ensure_dir_0700(dir)?;
+    }
     let content = config.to_json_string()?;
 
     #[cfg(unix)]
@@ -402,10 +409,10 @@ pub fn write_config(dir: &Path, config: &EngineConfig) -> Result<PathBuf, AppErr
             .write(true)
             .truncate(true)
             .mode(0o600)
-            .open(&path)?;
+            .open(path)?;
         file.write_all(content.as_bytes())?;
         file.flush()?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     }
     #[cfg(not(unix))]
     {
@@ -413,12 +420,12 @@ pub fn write_config(dir: &Path, config: &EngineConfig) -> Result<PathBuf, AppErr
             .create(true)
             .write(true)
             .truncate(true)
-            .open(&path)?;
+            .open(path)?;
         file.write_all(content.as_bytes())?;
         file.flush()?;
     }
 
-    Ok(path)
+    Ok(())
 }
 
 pub fn remove_config(path: &Path) -> Result<(), AppError> {

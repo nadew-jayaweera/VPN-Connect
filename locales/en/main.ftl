@@ -60,3 +60,6 @@ cli-speed_consent_prompt = Speed test may transfer up to { $cap_mib } MiB of dat
 cli-speed_consent_required = Speed test may transfer up to { $cap_mib } MiB of data; pass --yes in non-interactive mode.
 cli-speed_result = Download: { $download } Mbps, Upload: { $upload } Mbps ({ $bytes } bytes).
 cli-speed_failed = Speed test failed (code: { $code }).
+cli-helper_status = Helper status: { $status }
+cli-helper_installed = Privileged helper installed.
+cli-helper_uninstalled = Privileged helper uninstalled.

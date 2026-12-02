@@ -11,6 +11,7 @@ use crate::conn::backend::{TunnelBackend, Verifier};
 use crate::conn::state::{try_transition, Trigger};
 use crate::engine::runner::EngineRunner;
 use crate::error::{AppError, ErrorCode};
+use crate::helper_proto::{HelperClient, HelperResponse, HelperTunnelState};
 use crate::profile::{dedupe_key, ProfileRepo, ProfileSpec};
 use crate::session::{EndReason, SessionRepo};
 use crate::settings::SettingsRepo;
@@ -63,6 +64,11 @@ enum Command {
     },
     Repair {
         reply: oneshot::Sender<Result<ConnectionStatus, AppError>>,
+    },
+    Attach {
+        client: HelperClient,
+        owner_uid: u32,
+        reply: oneshot::Sender<Result<bool, AppError>>,
     },
     ProfileUpdated {
         profile_id: String,
@@ -168,6 +174,21 @@ impl ConnectionManager {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
             .send(Command::Repair { reply: reply_tx })
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        reply_rx
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?
+    }
+
+    pub async fn attach(&self, client: &HelperClient, owner_uid: u32) -> Result<bool, AppError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(Command::Attach {
+                client: client.clone(),
+                owner_uid,
+                reply: reply_tx,
+            })
             .await
             .map_err(|_| AppError::new(ErrorCode::Internal))?;
         reply_rx
@@ -335,6 +356,15 @@ impl Actor {
             }
             Command::Repair { reply } => {
                 let res = self.do_repair().await;
+                let _ = reply.send(res);
+                false
+            }
+            Command::Attach {
+                client,
+                owner_uid,
+                reply,
+            } => {
+                let res = self.do_attach(client, owner_uid).await;
                 let _ = reply.send(res);
                 false
             }
@@ -792,6 +822,9 @@ impl Actor {
             Command::Repair { reply } => {
                 let _ = reply.send(Err(AppError::new(ErrorCode::Busy)));
             }
+            Command::Attach { reply, .. } => {
+                let _ = reply.send(Err(AppError::new(ErrorCode::Busy)));
+            }
             Command::ProfileUpdated { .. } => {}
             Command::Shutdown { reply } => {
                 let _ = reply.send(Err(AppError::new(ErrorCode::Busy)));
@@ -818,6 +851,9 @@ impl Actor {
                             return StartOrCancel::Cancelled(Some(reply), EndReason::User);
                         }
                         Some(Command::Repair { reply }) => {
+                            let _ = reply.send(Err(AppError::new(ErrorCode::Busy)));
+                        }
+                        Some(Command::Attach { reply, .. }) => {
                             let _ = reply.send(Err(AppError::new(ErrorCode::Busy)));
                         }
                         Some(Command::ProfileUpdated { profile_id }) => {
@@ -867,6 +903,9 @@ impl Actor {
                             return VerifyOrCancel::Cancelled(Some(reply), EndReason::User);
                         }
                         Some(Command::Repair { reply }) => {
+                            let _ = reply.send(Err(AppError::new(ErrorCode::Busy)));
+                        }
+                        Some(Command::Attach { reply, .. }) => {
                             let _ = reply.send(Err(AppError::new(ErrorCode::Busy)));
                         }
                         Some(Command::ProfileUpdated { profile_id }) => {
@@ -1012,6 +1051,54 @@ impl Actor {
                 Err(err)
             }
         }
+    }
+
+    async fn do_attach(
+        &mut self,
+        client: HelperClient,
+        expected_uid: u32,
+    ) -> Result<bool, AppError> {
+        if self.status.state != ConnectionState::Disconnected {
+            return Ok(false);
+        }
+
+        let Ok(resp) = client.status().await else {
+            return Ok(false);
+        };
+
+        let HelperResponse::Status {
+            state: HelperTunnelState::Running,
+            profile_id,
+            session_id,
+            owner_uid: Some(owner_uid),
+            probe_port,
+            since,
+            ..
+        } = resp
+        else {
+            return Ok(false);
+        };
+
+        if owner_uid != expected_uid {
+            return Ok(false);
+        }
+
+        let port = probe_port.unwrap_or(0);
+        if self.verifier.probe_once(port, "", "").await.is_err() {
+            return Ok(false);
+        }
+
+        self.transition(ConnectionState::Connecting, Trigger::UserConnect)?;
+        self.transition(ConnectionState::Verifying, Trigger::EngineReady)?;
+        self.status.mode = ConnectionMode::Tun;
+        self.status.profile_id = profile_id;
+        self.status.session_id = session_id;
+        self.status.since = since.unwrap_or_else(|| self.clock.now_ms());
+        self.status.last_error = None;
+        self.status.reconnect_required = false;
+        self.watchdog_failures = 0;
+        self.transition(ConnectionState::Connected, Trigger::VerifyOk)?;
+        Ok(true)
     }
 
     async fn finish_teardown(

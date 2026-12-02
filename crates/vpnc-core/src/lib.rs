@@ -10,6 +10,7 @@ pub mod helper_proto;
 pub mod i18n;
 pub mod import;
 pub mod link;
+pub mod netguard;
 pub mod nettest;
 pub mod paths;
 pub mod probe;

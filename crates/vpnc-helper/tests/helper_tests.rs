@@ -18,6 +18,28 @@ use vpnc_core::helper_proto::{
 };
 use vpnc_core::profile::{ProfileSpec, Protocol, Security, Transport};
 use vpnc_helper::{HelperDaemonConfig, HelperServer};
+use vpnc_testkit::FakeNetworkGuard;
+
+fn make_cfg(
+    dir: &Path,
+    sock: PathBuf,
+    users: PathBuf,
+    conf: PathBuf,
+    require_root: bool,
+    peer_uid_fn: vpnc_helper::PeerUidFn,
+) -> HelperDaemonConfig {
+    HelperDaemonConfig {
+        socket_path: sock,
+        allowed_users_path: users,
+        config_path: conf,
+        state_path: dir.join("run/state.json"),
+        session_dir: dir.join("run/session"),
+        require_root_engine_owner: require_root,
+        check_tun_ready: false,
+        peer_uid_fn,
+        network_guard: Arc::new(FakeNetworkGuard::new()),
+    }
+}
 
 fn write_stub_engine(dir: &Path, name: &str, mode: u32) -> PathBuf {
     let p = dir.join(name);
@@ -77,28 +99,32 @@ async fn insecure_engine_path_rejected_with_engine_not_found() {
     let users = write_allowed_users(tmp.path(), &[1000]);
 
     // 1. Non-root owner rejected when require_root_engine_owner = true
-    let cfg_wrong_owner = HelperDaemonConfig {
-        socket_path: tmp.path().join("run/helper.sock"),
-        allowed_users_path: users.clone(),
-        config_path: conf.clone(),
-        require_root_engine_owner: true,
-        peer_uid_fn: Arc::new(|_| Ok(1000)),
-    };
+    let cfg_wrong_owner = make_cfg(
+        tmp.path(),
+        tmp.path().join("run/helper.sock"),
+        users.clone(),
+        conf.clone(),
+        true,
+        Arc::new(|_| Ok(1000)),
+    );
     let err = HelperServer::bind_and_init(cfg_wrong_owner)
+        .await
         .err()
         .expect("must fail");
     assert_eq!(err.code, ErrorCode::EngineNotFound);
 
     // 2. Group/world writable rejected even when root-owner check disabled
     fs::set_permissions(&engine, fs::Permissions::from_mode(0o777)).unwrap();
-    let cfg_writable = HelperDaemonConfig {
-        socket_path: tmp.path().join("run/helper2.sock"),
-        allowed_users_path: users.clone(),
-        config_path: conf.clone(),
-        require_root_engine_owner: false,
-        peer_uid_fn: Arc::new(|_| Ok(1000)),
-    };
+    let cfg_writable = make_cfg(
+        tmp.path(),
+        tmp.path().join("run/helper2.sock"),
+        users.clone(),
+        conf.clone(),
+        false,
+        Arc::new(|_| Ok(1000)),
+    );
     let err = HelperServer::bind_and_init(cfg_writable)
+        .await
         .err()
         .expect("must fail");
     assert_eq!(err.code, ErrorCode::EngineNotFound);
@@ -106,14 +132,16 @@ async fn insecure_engine_path_rejected_with_engine_not_found() {
     // 3. Relative engine_path rejected
     let rel_conf = tmp.path().join("rel_helper.toml");
     fs::write(&rel_conf, "engine_path = \"relative/sing-box\"\n").unwrap();
-    let cfg_rel = HelperDaemonConfig {
-        socket_path: tmp.path().join("run/helper3.sock"),
-        allowed_users_path: users,
-        config_path: rel_conf,
-        require_root_engine_owner: false,
-        peer_uid_fn: Arc::new(|_| Ok(1000)),
-    };
+    let cfg_rel = make_cfg(
+        tmp.path(),
+        tmp.path().join("run/helper3.sock"),
+        users,
+        rel_conf,
+        false,
+        Arc::new(|_| Ok(1000)),
+    );
     let err = HelperServer::bind_and_init(cfg_rel)
+        .await
         .err()
         .expect("must fail");
     assert_eq!(err.code, ErrorCode::EngineNotFound);
@@ -130,14 +158,15 @@ async fn auth_uid_allowlist_version_mismatch_extra_fields_and_stubs() {
     let injected_uid = Arc::new(AtomicU32::new(1000));
     let uid_reader = Arc::clone(&injected_uid);
 
-    let cfg = HelperDaemonConfig {
-        socket_path: sock.clone(),
-        allowed_users_path: users,
-        config_path: conf,
-        require_root_engine_owner: false,
-        peer_uid_fn: Arc::new(move |_| Ok(uid_reader.load(Ordering::Acquire))),
-    };
-    let server = HelperServer::bind_and_init(cfg).unwrap();
+    let cfg = make_cfg(
+        tmp.path(),
+        sock.clone(),
+        users,
+        conf,
+        false,
+        Arc::new(move |_| Ok(uid_reader.load(Ordering::Acquire))),
+    );
+    let server = HelperServer::bind_and_init(cfg).await.unwrap();
     assert_eq!(server.engine_path(), engine);
 
     let (tx, rx) = oneshot::channel();
@@ -170,27 +199,23 @@ async fn auth_uid_allowlist_version_mismatch_extra_fields_and_stubs() {
         HelperResponse::Status {
             state: HelperTunnelState::Idle,
             profile_id: None,
+            session_id: None,
+            owner_uid: None,
+            probe_port: None,
             since: None,
             tun_name: None,
         }
     );
 
-    // Connect, Disconnect, Repair, Subscribe return INTERNAL ("not implemented")
-    for req in [
-        HelperRequest::Connect {
-            spec: Box::new(sample_spec_with_canary()),
-            probe_port: 1234,
-            probe_username: "u".into(),
-            probe_password: "p".into(),
-            tun_name: None,
-        },
-        HelperRequest::Disconnect,
-        HelperRequest::Repair,
-        HelperRequest::Subscribe,
-    ] {
-        let err = client.request(&req).await.unwrap_err();
-        assert_eq!(err.code, ErrorCode::Internal);
-    }
+    // Disconnect and Repair on Idle succeed as no-ops
+    assert_eq!(
+        client.request(&HelperRequest::Disconnect).await.unwrap(),
+        HelperResponse::Ok
+    );
+    assert_eq!(
+        client.request(&HelperRequest::Repair).await.unwrap(),
+        HelperResponse::Ok
+    );
 
     // Extra fields (engine_path, args) are ignored
     let spy_payload = serde_json::json!({
@@ -228,6 +253,7 @@ async fn auth_uid_allowlist_version_mismatch_extra_fields_and_stubs() {
             probe_port: 1234,
             probe_username: "u".into(),
             probe_password: "p".into(),
+            session_id: "sess-1".into(),
             tun_name: None,
         },
         HelperRequest::Disconnect,
@@ -255,14 +281,15 @@ async fn survives_100_malformed_clients_and_50_concurrent_hellos() {
     let users = write_allowed_users(tmp.path(), &[uid]);
     let sock = tmp.path().join("run/helper.sock");
 
-    let cfg = HelperDaemonConfig {
-        socket_path: sock.clone(),
-        allowed_users_path: users,
-        config_path: conf,
-        require_root_engine_owner: false,
-        peer_uid_fn: Arc::new(vpnc_helper::default_peer_uid),
-    };
-    let server = HelperServer::bind_and_init(cfg).unwrap();
+    let cfg = make_cfg(
+        tmp.path(),
+        sock.clone(),
+        users,
+        conf,
+        false,
+        Arc::new(vpnc_helper::default_peer_uid),
+    );
+    let server = HelperServer::bind_and_init(cfg).await.unwrap();
     let (tx, rx) = oneshot::channel();
     let handle = tokio::spawn(async move {
         server
@@ -358,11 +385,12 @@ async fn dev_daemon_canary_secrets_absent_from_logs() {
             probe_port: 1080,
             probe_username: "CANARY_PROBE_USER".into(),
             probe_password: "CANARY_PROBE_PASSWORD".into(),
+            session_id: "sess-canary".into(),
             tun_name: None,
         })
         .await
         .unwrap_err();
-    assert_eq!(err.code, ErrorCode::Internal);
+    assert_eq!(err.code, ErrorCode::EngineStartFailed);
 
     let _ = child.kill();
     let output = child.wait_with_output().unwrap();

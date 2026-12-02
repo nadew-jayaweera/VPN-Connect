@@ -33,6 +33,7 @@ pub struct RunnerOptions {
     pub readiness_timeout: Duration,
     pub stop_grace: Duration,
     pub env_overrides: Vec<(String, String)>,
+    pub tun_name: Option<String>,
 }
 
 impl RunnerOptions {
@@ -50,6 +51,7 @@ impl RunnerOptions {
             readiness_timeout: DEFAULT_READINESS_TIMEOUT,
             stop_grace: DEFAULT_STOP_GRACE,
             env_overrides: Vec::new(),
+            tun_name: None,
         }
     }
 }
@@ -185,8 +187,13 @@ impl EngineRunner {
             let _ = exit_tx.send(Some(code));
         });
 
-        let ready =
-            wait_until_ready(opts.probe_port, opts.readiness_timeout, exit_rx.clone()).await;
+        let ready = wait_until_ready(
+            opts.probe_port,
+            opts.tun_name.as_deref(),
+            opts.readiness_timeout,
+            exit_rx.clone(),
+        )
+        .await;
 
         match ready {
             Ok(()) => Ok(EngineProcess {
@@ -258,6 +265,7 @@ impl EngineRunner {
 
 async fn wait_until_ready(
     probe_port: u16,
+    tun_name: Option<&str>,
     readiness_timeout: Duration,
     mut exit_rx: watch::Receiver<Option<Option<i32>>>,
 ) -> Result<(), AppError> {
@@ -267,7 +275,8 @@ async fn wait_until_ready(
             return Err(AppError::new(ErrorCode::EngineStartFailed));
         }
 
-        if TcpStream::connect(("127.0.0.1", probe_port)).await.is_ok() {
+        let tun_ok = tun_name.map(interface_exists).unwrap_or(true);
+        if tun_ok && TcpStream::connect(("127.0.0.1", probe_port)).await.is_ok() {
             return Ok(());
         }
 
@@ -356,11 +365,26 @@ pub fn read_proc_start_time(pid: u32) -> Option<u64> {
     after_comm.split_whitespace().nth(19)?.parse::<u64>().ok()
 }
 
-fn proc_exists(pid: u32) -> bool {
+pub fn proc_exists(pid: u32) -> bool {
     Path::new(&format!("/proc/{pid}")).exists()
 }
 
-fn matches_live_process(pidfile: &PidFile) -> bool {
+fn interface_exists(name: &str) -> bool {
+    #[cfg(unix)]
+    {
+        let Ok(cstr) = std::ffi::CString::new(name) else {
+            return false;
+        };
+        // SAFETY: cstr is a valid NUL-terminated string.
+        unsafe { libc::if_nametoindex(cstr.as_ptr()) != 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        Path::new("/sys/class/net").join(name).exists()
+    }
+}
+
+pub fn matches_live_process(pidfile: &PidFile) -> bool {
     let Some(actual_start) = read_proc_start_time(pidfile.pid) else {
         return false;
     };
@@ -376,7 +400,7 @@ fn matches_live_process(pidfile: &PidFile) -> bool {
     actual_canon == expected_canon
 }
 
-fn send_group_sigterm(pid: u32) {
+pub fn send_group_sigterm(pid: u32) {
     #[cfg(unix)]
     unsafe {
         libc::kill(-(pid as i32), libc::SIGTERM);
@@ -387,7 +411,7 @@ fn send_group_sigterm(pid: u32) {
     }
 }
 
-fn send_group_sigkill(pid: u32) {
+pub fn send_group_sigkill(pid: u32) {
     #[cfg(unix)]
     unsafe {
         libc::kill(-(pid as i32), libc::SIGKILL);

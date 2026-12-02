@@ -499,3 +499,75 @@ impl Drop for MockHttpServer {
         self.handle.abort();
     }
 }
+
+#[derive(Debug, Default)]
+pub struct FakeNetworkGuard {
+    pub snapshot_calls: AtomicUsize,
+    pub diff_calls: AtomicUsize,
+    pub restore_calls: AtomicUsize,
+    pub cleanup_stale_calls: AtomicUsize,
+    pub dirty: AtomicBool,
+    pub fail_restore: AtomicBool,
+}
+
+impl FakeNetworkGuard {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl vpnc_core::netguard::NetworkGuard for FakeNetworkGuard {
+    fn snapshot(
+        &self,
+    ) -> vpnc_core::netguard::BoxFuture<'_, Result<vpnc_core::netguard::NetworkSnapshot, AppError>>
+    {
+        Box::pin(async move {
+            self.snapshot_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(vpnc_core::netguard::NetworkSnapshot {
+                interfaces: vec!["lo".to_string(), "eth0".to_string()],
+                ..Default::default()
+            })
+        })
+    }
+
+    fn diff<'a>(
+        &'a self,
+        _snap: &'a vpnc_core::netguard::NetworkSnapshot,
+    ) -> vpnc_core::netguard::BoxFuture<'a, Result<Vec<vpnc_core::netguard::Difference>, AppError>>
+    {
+        Box::pin(async move {
+            self.diff_calls.fetch_add(1, Ordering::SeqCst);
+            if self.dirty.load(Ordering::SeqCst) {
+                Ok(vec![vpnc_core::netguard::Difference {
+                    category: "interface".to_string(),
+                    detail: "vpnc0 still present".to_string(),
+                }])
+            } else {
+                Ok(Vec::new())
+            }
+        })
+    }
+
+    fn restore<'a>(
+        &'a self,
+        _snap: &'a vpnc_core::netguard::NetworkSnapshot,
+    ) -> vpnc_core::netguard::BoxFuture<'a, Result<(), AppError>> {
+        Box::pin(async move {
+            self.restore_calls.fetch_add(1, Ordering::SeqCst);
+            if !self.fail_restore.load(Ordering::SeqCst) {
+                self.dirty.store(false, Ordering::SeqCst);
+            }
+            Ok(())
+        })
+    }
+
+    fn cleanup_stale(&self) -> vpnc_core::netguard::BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(async move {
+            self.cleanup_stale_calls.fetch_add(1, Ordering::SeqCst);
+            if !self.fail_restore.load(Ordering::SeqCst) {
+                self.dirty.store(false, Ordering::SeqCst);
+            }
+            Ok(())
+        })
+    }
+}

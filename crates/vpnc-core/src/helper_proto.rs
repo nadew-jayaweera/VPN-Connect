@@ -49,6 +49,8 @@ pub enum HelperRequest {
         #[serde(default)]
         probe_password: String,
         #[serde(default)]
+        session_id: String,
+        #[serde(default)]
         tun_name: Option<String>,
     },
     Disconnect,
@@ -77,6 +79,12 @@ pub enum HelperResponse {
     Status {
         state: HelperTunnelState,
         profile_id: Option<String>,
+        #[serde(default)]
+        session_id: Option<String>,
+        #[serde(default)]
+        owner_uid: Option<u32>,
+        #[serde(default)]
+        probe_port: Option<u16>,
         since: Option<i64>,
         tun_name: Option<String>,
     },
@@ -316,6 +324,28 @@ impl HelperClient {
     pub async fn status(&self) -> Result<HelperResponse, AppError> {
         self.request(&HelperRequest::Status).await
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HelperStatus {
+    NotInstalled,
+    Installed,
+    Unreachable,
+    Unauthorized,
+}
+
+pub async fn helper_status(client: &HelperClient) -> HelperStatus {
+    match client.hello().await {
+        Ok(_) => HelperStatus::Installed,
+        Err(e) if e.code == ErrorCode::HelperNotInstalled => HelperStatus::NotInstalled,
+        Err(e) if e.code == ErrorCode::HelperUnauthorized => HelperStatus::Unauthorized,
+        Err(_) => HelperStatus::Unreachable,
+    }
+}
+
+pub async fn helper_status_default() -> HelperStatus {
+    helper_status(&HelperClient::default_system()).await
 }
 
 #[cfg(test)]

@@ -8,14 +8,16 @@ use std::sync::Arc;
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
-use vpnc_core::audit::AuditRepo;
+use vpnc_core::audit::{AuditEvent, AuditOutcome, AuditRepo, NewAuditEntry};
 use vpnc_core::clipboard::ArboardClipboard;
+use vpnc_core::env::SYSTEM_ENGINE_PATH;
 use vpnc_core::error::{AppError, ErrorCode};
 use vpnc_core::export::copy_as_link;
+use vpnc_core::helper_proto::helper_status_default;
 use vpnc_core::i18n::{I18n, Language};
 use vpnc_core::import::{import_clipboard, import_qr_bytes, import_text};
 use vpnc_core::nettest::TestRunner;
-use vpnc_core::paths::AppPaths;
+use vpnc_core::paths::{current_uid, AppPaths};
 use vpnc_core::profile::{ImportSource, Profile, ProfileRepo, ProfileSpec, Security, Transport};
 use vpnc_core::settings::SettingsRepo;
 use vpnc_core::store::Store;
@@ -79,6 +81,20 @@ enum Commands {
         #[arg(long)]
         tunnel: bool,
     },
+    Helper {
+        #[command(subcommand)]
+        action: HelperAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum HelperAction {
+    Install {
+        #[arg(long)]
+        engine_path: Option<PathBuf>,
+    },
+    Uninstall,
+    Status,
 }
 
 #[derive(Debug, Args)]
@@ -461,6 +477,104 @@ fn execute(
                 println!("{}", i18n.t("cli.speed_failed", Some(&params)));
             }
         }
+        Commands::Helper { action } => match action {
+            HelperAction::Status => {
+                let rt = tokio::runtime::Runtime::new()?;
+                let st = rt.block_on(helper_status_default());
+                if as_json {
+                    println!("{}", serde_json::to_string_pretty(&st)?);
+                } else {
+                    let mut params = BTreeMap::new();
+                    let label = serde_json::to_value(st)
+                        .ok()
+                        .and_then(|v| v.as_str().map(str::to_string))
+                        .unwrap_or_else(|| "unknown".into());
+                    params.insert("status".into(), label);
+                    println!("{}", i18n.t("cli.helper_status", Some(&params)));
+                }
+            }
+            HelperAction::Install { engine_path } => {
+                let uid = current_uid().to_string();
+                let engine = engine_path.unwrap_or_else(|| PathBuf::from(SYSTEM_ENGINE_PATH));
+                let status = std::process::Command::new("pkexec")
+                    .args([
+                        "vpnconnecthelper",
+                        "install",
+                        "--user-uid",
+                        &uid,
+                        "--engine-path",
+                        &engine.display().to_string(),
+                    ])
+                    .status()
+                    .map_err(|e| {
+                        let _ = audit.append(&NewAuditEntry {
+                            event: AuditEvent::HelperInstalled,
+                            profile_id: None,
+                            session_id: None,
+                            outcome: AuditOutcome::Error,
+                            error_code: Some(ErrorCode::PrivilegeRequired.as_str().into()),
+                            detail: None,
+                        });
+                        AppError::new(ErrorCode::PrivilegeRequired).with_source(e)
+                    })?;
+                if !status.success() {
+                    let _ = audit.append(&NewAuditEntry {
+                        event: AuditEvent::HelperInstalled,
+                        profile_id: None,
+                        session_id: None,
+                        outcome: AuditOutcome::Error,
+                        error_code: Some(ErrorCode::PrivilegeRequired.as_str().into()),
+                        detail: None,
+                    });
+                    return Err(AppError::new(ErrorCode::PrivilegeRequired));
+                }
+                let _ = audit.append(&NewAuditEntry {
+                    event: AuditEvent::HelperInstalled,
+                    profile_id: None,
+                    session_id: None,
+                    outcome: AuditOutcome::Ok,
+                    error_code: None,
+                    detail: None,
+                });
+                println!("{}", i18n.t("cli.helper_installed", None));
+            }
+            HelperAction::Uninstall => {
+                let status = std::process::Command::new("pkexec")
+                    .args(["vpnconnecthelper", "uninstall"])
+                    .status()
+                    .map_err(|e| {
+                        let _ = audit.append(&NewAuditEntry {
+                            event: AuditEvent::HelperUninstalled,
+                            profile_id: None,
+                            session_id: None,
+                            outcome: AuditOutcome::Error,
+                            error_code: Some(ErrorCode::PrivilegeRequired.as_str().into()),
+                            detail: None,
+                        });
+                        AppError::new(ErrorCode::PrivilegeRequired).with_source(e)
+                    })?;
+                if !status.success() {
+                    let _ = audit.append(&NewAuditEntry {
+                        event: AuditEvent::HelperUninstalled,
+                        profile_id: None,
+                        session_id: None,
+                        outcome: AuditOutcome::Error,
+                        error_code: Some(ErrorCode::PrivilegeRequired.as_str().into()),
+                        detail: None,
+                    });
+                    return Err(AppError::new(ErrorCode::PrivilegeRequired));
+                }
+                let _ = audit.append(&NewAuditEntry {
+                    event: AuditEvent::HelperUninstalled,
+                    profile_id: None,
+                    session_id: None,
+                    outcome: AuditOutcome::Ok,
+                    error_code: None,
+                    detail: None,
+                });
+                println!("{}", i18n.t("cli.helper_uninstalled", None));
+            }
+        },
     }
     Ok(())
 }

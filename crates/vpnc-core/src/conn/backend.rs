@@ -3,7 +3,9 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::pin::Pin;
 
+use std::sync::Arc;
 use tokio::sync::{watch, Mutex};
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use crate::engine::config::{
@@ -12,6 +14,10 @@ use crate::engine::config::{
 use crate::engine::runner::{EngineProcess, EngineRunner, RunnerOptions, PID_FILE_NAME};
 use crate::env::{validate_with, EnvContext, Role};
 use crate::error::{AppError, ErrorCode};
+use crate::helper_proto::{
+    read_frame, write_frame, HelperClient, HelperEvent, HelperRequest, HelperResponse,
+    HelperTunnelState, HelperWireRequest, PROTOCOL_VERSION,
+};
 use crate::paths::current_uid;
 use crate::profile::ProfileSpec;
 use crate::state::ConnectionMode;
@@ -62,7 +68,249 @@ pub trait Verifier: Send + Sync {
     }
 }
 
-// TODO(Prompt 16): implement HelperBackend for TUN mode.
+pub struct HelperBackend {
+    client: HelperClient,
+    engine_path: Option<PathBuf>,
+    data_dir: PathBuf,
+    sub_task: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl HelperBackend {
+    pub fn new(client: HelperClient, engine_path: Option<PathBuf>, data_dir: PathBuf) -> Self {
+        Self {
+            client,
+            engine_path,
+            data_dir,
+            sub_task: Mutex::new(None),
+        }
+    }
+
+    pub fn client(&self) -> &HelperClient {
+        &self.client
+    }
+}
+
+impl TunnelBackend for HelperBackend {
+    fn mode(&self) -> ConnectionMode {
+        ConnectionMode::Tun
+    }
+
+    fn preflight(&self) -> BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(async move {
+            let ctx = EnvContext {
+                is_linux: cfg!(target_os = "linux"),
+                uid: current_uid(),
+                engine_path_env: self.engine_path.clone(),
+                path_env: std::env::var_os("PATH"),
+                data_dir: self.data_dir.clone(),
+                system_engine_path: self
+                    .engine_path
+                    .clone()
+                    .unwrap_or_else(|| PathBuf::from(crate::env::SYSTEM_ENGINE_PATH)),
+                helper_socket_path: Some(self.client.socket_path().to_path_buf()),
+            };
+            tokio::task::spawn_blocking(move || validate_with(Role::Client, &ctx))
+                .await
+                .map_err(|e| {
+                    AppError::new(ErrorCode::Internal)
+                        .with_param("reason", "preflight task failed")
+                        .with_source(e)
+                })??;
+            Ok(())
+        })
+    }
+
+    fn start(&self, spec: ProfileSpec) -> BoxFuture<'_, Result<StartedTunnel, AppError>> {
+        Box::pin(async move {
+            let probe_port = allocate_loopback_port()?;
+            let probe_username = Uuid::new_v4().to_string();
+            let probe_password = Uuid::new_v4().to_string();
+            let session_id = Uuid::new_v4().to_string();
+
+            let (exit_tx, exit_rx) = watch::channel(None);
+            let sub_handle = spawn_helper_subscribe(&self.client, exit_tx).await?;
+
+            let res = self
+                .client
+                .request(&HelperRequest::Connect {
+                    spec: Box::new(spec),
+                    probe_port,
+                    probe_username: probe_username.clone(),
+                    probe_password: probe_password.clone(),
+                    session_id,
+                    tun_name: None,
+                })
+                .await;
+
+            match res {
+                Ok(HelperResponse::Connected {
+                    probe_port: actual_port,
+                    ..
+                }) => {
+                    let mut guard = self.sub_task.lock().await;
+                    if let Some(prev) = guard.take() {
+                        prev.abort();
+                    }
+                    *guard = Some(sub_handle);
+                    Ok(StartedTunnel {
+                        probe_port: actual_port,
+                        probe_username,
+                        probe_password,
+                        exit_rx,
+                    })
+                }
+                Ok(_) => {
+                    sub_handle.abort();
+                    Err(AppError::new(ErrorCode::Internal)
+                        .with_param("reason", "unexpected helper connect response"))
+                }
+                Err(e) => {
+                    sub_handle.abort();
+                    Err(e)
+                }
+            }
+        })
+    }
+
+    fn stop(&self) -> BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(async move {
+            if let Some(h) = self.sub_task.lock().await.take() {
+                h.abort();
+            }
+            self.client.request(&HelperRequest::Disconnect).await?;
+            Ok(())
+        })
+    }
+
+    fn verify_clean(&self) -> BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(async move {
+            match self.client.status().await? {
+                HelperResponse::Status {
+                    state: HelperTunnelState::Idle,
+                    ..
+                } => Ok(()),
+                HelperResponse::Status {
+                    state: HelperTunnelState::Failed,
+                    ..
+                } => Err(AppError::new(ErrorCode::TeardownIncomplete)),
+                _ => Ok(()),
+            }
+        })
+    }
+
+    fn repair(&self) -> BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(async move {
+            if let Some(h) = self.sub_task.lock().await.take() {
+                h.abort();
+            }
+            self.client.request(&HelperRequest::Repair).await?;
+            Ok(())
+        })
+    }
+}
+
+pub fn backend_for_mode(
+    mode: ConnectionMode,
+    engine_path: PathBuf,
+    runtime_dir: PathBuf,
+    data_dir: PathBuf,
+    proxy_port: u16,
+    helper_client: HelperClient,
+) -> Arc<dyn TunnelBackend> {
+    match mode {
+        ConnectionMode::Proxy => Arc::new(LocalProxyBackend::new(
+            engine_path,
+            runtime_dir,
+            data_dir,
+            proxy_port,
+        )),
+        ConnectionMode::Tun => Arc::new(HelperBackend::new(
+            helper_client,
+            Some(engine_path),
+            data_dir,
+        )),
+    }
+}
+
+async fn spawn_helper_subscribe(
+    client: &HelperClient,
+    exit_tx: watch::Sender<Option<Option<i32>>>,
+) -> Result<JoinHandle<()>, AppError> {
+    #[cfg(not(unix))]
+    {
+        let _ = (client, exit_tx);
+        Err(AppError::new(ErrorCode::EnvUnsupported)
+            .with_param("reason", "unix sockets require unix"))
+    }
+    #[cfg(unix)]
+    {
+        let sock = client.socket_path();
+        if !sock.exists() {
+            return Err(AppError::new(ErrorCode::HelperNotInstalled));
+        }
+        let mut stream = tokio::net::UnixStream::connect(sock).await.map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                AppError::new(ErrorCode::HelperNotInstalled).with_source(e)
+            } else {
+                AppError::new(ErrorCode::HelperUnreachable)
+                    .with_param("reason", "helper subscribe connect failed")
+                    .with_source(e)
+            }
+        })?;
+
+        let wire = HelperWireRequest {
+            protocol_version: PROTOCOL_VERSION,
+            request_id: Uuid::new_v4().to_string(),
+            request: HelperRequest::Subscribe,
+        };
+        let bytes = serde_json::to_vec(&wire)?;
+        write_frame(&mut stream, &bytes).await?;
+        let ack_bytes = read_frame(&mut stream).await?;
+        let ack: HelperResponse = serde_json::from_slice(&ack_bytes).map_err(|e| {
+            AppError::new(ErrorCode::HelperUnreachable)
+                .with_param("reason", "invalid subscribe ack")
+                .with_source(e)
+        })?;
+        if let HelperResponse::Error {
+            code,
+            params,
+            retryable,
+        } = ack
+        {
+            let mut err = AppError::new(code);
+            for (k, v) in params {
+                err = err.with_param(k, v);
+            }
+            if retryable {
+                err = err.with_retryable(true);
+            }
+            return Err(err);
+        }
+
+        let handle = tokio::spawn(async move {
+            while let Ok(ev_bytes) = read_frame(&mut stream).await {
+                if let Ok(ev) = serde_json::from_slice::<HelperEvent>(&ev_bytes) {
+                    match ev {
+                        HelperEvent::EngineExited { exit_code } => {
+                            let _ = exit_tx.send(Some(exit_code));
+                            break;
+                        }
+                        HelperEvent::StateChanged {
+                            state: HelperTunnelState::Failed,
+                            ..
+                        } => {
+                            let _ = exit_tx.send(Some(None));
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        });
+        Ok(handle)
+    }
+}
+
 pub struct LocalProxyBackend {
     engine_path: PathBuf,
     runtime_dir: PathBuf,
@@ -104,7 +352,13 @@ impl TunnelBackend for LocalProxyBackend {
                 system_engine_path: self.engine_path.clone(),
                 helper_socket_path: None,
             };
-            validate_with(Role::Client, &ctx)?;
+            tokio::task::spawn_blocking(move || validate_with(Role::Client, &ctx))
+                .await
+                .map_err(|e| {
+                    AppError::new(ErrorCode::Internal)
+                        .with_param("reason", "preflight task failed")
+                        .with_source(e)
+                })??;
             Ok(())
         })
     }

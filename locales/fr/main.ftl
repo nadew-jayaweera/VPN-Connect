@@ -60,3 +60,6 @@ cli-speed_consent_prompt = Le test de débit peut transférer jusqu’à { $cap_
 cli-speed_consent_required = Le test de débit peut transférer jusqu’à { $cap_mib } Mio de données ; passez --yes en mode non interactif.
 cli-speed_result = Réception : { $download } Mbit/s, Envoi : { $upload } Mbit/s ({ $bytes } octets).
 cli-speed_failed = Échec du test de débit (code : { $code }).
+cli-helper_status = Statut de l'assistant : { $status }
+cli-helper_installed = Assistant privilégié installé.
+cli-helper_uninstalled = Assistant privilégié désinstallé.

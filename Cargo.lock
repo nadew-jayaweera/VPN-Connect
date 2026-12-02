@@ -2323,6 +2323,7 @@ name = "vpnc-helper"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",
@@ -2330,6 +2331,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "vpnc-core",
+ "vpnc-testkit",
 ]
 
 [[package]]
@@ -2344,6 +2346,7 @@ dependencies = [
  "tokio",
  "tracing",
  "vpnc-core",
+ "vpnc-helper",
 ]
 
 [[package]]
